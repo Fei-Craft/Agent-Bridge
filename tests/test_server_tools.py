@@ -10,12 +10,13 @@ import pytest
 
 from agent_bridge.processes import reap_subprocess
 from agent_bridge.registry import Registry
-from agent_bridge.server import INSTRUCTIONS, _error, _registry, list_sessions, mcp
+from agent_bridge.server import INSTRUCTIONS, _error, _registry, bind_session, list_sessions, mcp
 
 
 def test_tools_registered():
     names = sorted(mcp._tool_manager._tools)
     assert names == [
+        "bind_session",
         "cancel_task",
         "check_task",
         "dispatch_task",
@@ -40,8 +41,10 @@ def test_handshake_instructions_carry_hard_rules():
         "runtime_context",
         "cancel_task",
         "end_session",
+        "bind_session",
     ):
         assert phrase in INSTRUCTIONS
+    assert "end_session, or bind_session" in INSTRUCTIONS
 
 
 def test_error_exposes_exception_type():
@@ -135,3 +138,48 @@ def test_registry_rejects_dict_lifespan(bridge_home):
     )
     with pytest.raises(RuntimeError, match="not available"):
         _registry(ctx)
+
+
+@pytest.mark.asyncio
+async def test_bind_session_answers_ok_and_error_envelopes(bridge_home, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    registry = Registry.create(bridge_home)
+    ctx = types.SimpleNamespace(
+        request_context=types.SimpleNamespace(lifespan_context=registry)
+    )
+    bound = await bind_session(
+        ctx, agent="kimi", cwd=str(work), native_session_id="conv-1", title="Login page"
+    )
+    assert bound == {
+        "ok": True,
+        "session_id": bound["session_id"],
+        "agent": "kimi",
+        "cwd": str(work.resolve()),
+        "native_session_id": "conv-1",
+        "persisted": True,
+    }
+    rows = registry.list_sessions()
+    assert [(row["session_id"], row["native_session_id"], row["proc_state"], row["title"]) for row in rows] == [
+        (bound["session_id"], "conv-1", "idle_unloaded", "Login page")
+    ]
+    refused = await bind_session(ctx, agent="kimi", cwd=str(work), native_session_id="conv 1")
+    assert refused == {
+        "ok": False,
+        "error": "ValueError: native_session_id must not contain whitespace or unprintable characters "
+        "(control, format, surrogate, private-use or unassigned)",
+        "error_type": "ValueError",
+    }
+    assert len(registry.list_sessions()) == 1
+    tool = mcp._tool_manager._tools["bind_session"]
+    assert tool.parameters["required"] == ["agent", "cwd", "native_session_id"]
+    assert set(tool.parameters["properties"]) == {"agent", "cwd", "native_session_id", "title"}
+    called = await mcp._tool_manager.call_tool(
+        "bind_session",
+        {"agent": "kimi", "cwd": str(work), "native_session_id": "conv-2"},
+        ctx,
+        convert_result=True,
+    )
+    assert called.structured_content["ok"] is True
+    assert called.structured_content["native_session_id"] == "conv-2"
+    assert len(registry.list_sessions()) == 2

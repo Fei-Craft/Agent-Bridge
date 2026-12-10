@@ -33,6 +33,13 @@ worker 自动继承 Hub 地址、token、调用者 session id，嵌套 MCP 也�
 `agent-bridge ask opencode '检查项目' --cwd /绝对路径 --model opendesign/deepseek-v4.1-flash-eco`。
 `call invoke` / `call dispatch_task` 也可通过通用参数传入 `--model` 和 `--effort`。
 
+需要接着 ACP worker（`protocol = "acp"` 且 `revivable = true`，如 `kimi` / `claude`）
+已有的原生会话继续时，可调用 `bind_session`（`POST /v1/sessions`）登记 `native_session_id`。
+该调用不立即启动 worker，也不消耗额度；下一次携带返回的 `session_id` 调用
+`dispatch_task` 时会先执行 `session/resume`（或 `session/load`）恢复会话。若 worker
+不识别该编号，则以 `failure.category == "session_restore_failed"` 失败且不会新建空白会话；
+worker bearer token 不能调用该接口。
+
 启动时在 bridge home 写入权限 0600 的 hub.json，仅包含地址、PID、启动时间，
 **不包含 token**，关闭时删除。每次启动生成的 bearer token 保存在 OS keyring 中。
 发现顺序是环境变量 AGENT_BRIDGE_HUB_URL/TOKEN，然后读取 hub.json 的地址、PID，

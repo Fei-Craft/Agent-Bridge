@@ -76,7 +76,7 @@ INSTRUCTIONS = (
     "alone cannot establish the shared status. If "
     "dispatch_enabled is false, this Bridge was inherited inside a worker "
     "process — do not call dispatch_task, set_preferences, cancel_task, "
-    "or end_session. When "
+    "end_session, or bind_session. When "
     "dispatch_enabled is true and the user states a lasting preference, "
     "persist it with set_preferences."
 )
@@ -214,6 +214,18 @@ async def list_sessions(ctx: Context, active_only: bool = False) -> dict[str, An
 async def end_session(ctx: Context, session_id: str) -> dict[str, Any]:
     """Shut down a worker session process and mark it dead. Rejected when coordinator.dispatch_enabled is false."""
     return await _service(ctx).end_session(session_id=session_id)
+
+
+@mcp.tool()
+async def bind_session(
+    ctx: Context,
+    agent: str,
+    cwd: str,
+    native_session_id: str,
+    title: str | None = None,
+) -> dict[str, Any]:
+    """Register a session that continues a conversation an ACP worker already has. Nothing is sent to the worker by this call: it records an unloaded Bridge session pointing at native_session_id (the worker's own conversation id, the kind list_sessions reports) for that worker and project folder, and returns its session_id. Then call dispatch_task with that session_id: Bridge restores the conversation first with session/resume (or session/load), and every later turn continues it. If the worker does not recognize the session id, the task ends with failure.category == 'session_restore_failed' and no new session is started. The worker must have protocol = 'acp' and revivable = true; native_session_id has no whitespace or unprintable characters; cwd is an absolute existing folder, as for dispatch_task; title is optional. Rejected when coordinator.dispatch_enabled is false."""
+    return await _service(ctx).bind_session(agent=agent, cwd=cwd, native_session_id=native_session_id, title=title)
 
 
 def main() -> None:

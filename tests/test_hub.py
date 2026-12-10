@@ -167,6 +167,7 @@ async def test_worker_turn_ends_while_reading_body(worker, tmp_path, monkeypatch
     ('GET', '/v1/remote', None),
     ('POST', '/v1/ui/login-code', {}),
     ('GET', '/v1/sessions', None),
+    ('POST', '/v1/sessions', {'agent': 'fake', 'cwd': 'C:/nowhere', 'native_session_id': 'conv-1'}),
     ('DELETE', '/v1/sessions/other', None),
     ('GET', '/v1/tasks/other', None),
     ('GET', '/v1/tasks/other/wait', None),
