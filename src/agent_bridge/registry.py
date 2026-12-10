@@ -160,6 +160,36 @@ def _request_fingerprint(request: tuple) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
+def _normalize_additional_directories(
+    resolved_cwd: str,
+    additional_directories: list[str] | None,
+) -> list[str]:
+    """Validate and deduplicate optional additional workspace directories."""
+    if additional_directories is None:
+        return []
+    if not isinstance(additional_directories, list):
+        raise ValueError("additional_directories must be a list of absolute directory paths")
+    seen = {os.path.normcase(resolved_cwd)} if resolved_cwd else set()
+    normalized: list[str] = []
+    for index, raw in enumerate(additional_directories):
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError(f"additional_directories[{index}] must be a non-empty path string")
+        path = Path(raw.strip())
+        if not path.is_absolute():
+            raise ValueError(f"additional_directories[{index}] must be an absolute path: {raw}")
+        if not path.exists():
+            raise ValueError(f"additional_directories[{index}] does not exist: {path}")
+        if not path.is_dir():
+            raise ValueError(f"additional_directories[{index}] is not a directory: {path}")
+        resolved = str(path.resolve())
+        key = os.path.normcase(resolved)
+        if key in seen:
+            continue
+        seen.add(key)
+        normalized.append(resolved)
+    return normalized
+
+
 class Registry:
     def __init__(
         self,
@@ -723,6 +753,7 @@ class Registry:
         agent: str,
         message: str,
         cwd: str | None = None,
+        additional_directories: list[str] | None = None,
         session_id: str | None = None,
         model: str | None = None,
         effort: str | None = None,
@@ -786,12 +817,24 @@ class Registry:
         resolved_cwd = '' if cloud else str(cwd_path.resolve())
         if not cloud and (repo is not None or ref is not None):
             raise ValueError('repo and ref are only supported by cloud agents')
+        explicit_additional_dirs = additional_directories is not None
+        normalized_additional_dirs = _normalize_additional_directories(resolved_cwd, additional_directories)
+        if normalized_additional_dirs and agent_cfg.protocol != "acp":
+            raise ValueError(
+                f"{agent} has protocol {agent_cfg.protocol!r}, but additional_directories supports acp workers only"
+            )
         # Compare supplied arguments, not selections inherited from a mutable session.
         request: tuple = (agent, message, resolved_cwd, session_id, model, effort, title, user_requested)
         if cloud:
             request += (repo, ref)
-        legacy_request = request if not any((notify_caller, caller_session_id, callback_url, callback_secret_name)) else None
+        legacy_request = (
+            request
+            if not any((notify_caller, caller_session_id, callback_url, callback_secret_name, explicit_additional_dirs))
+            else None
+        )
         request += (notify_caller, caller_session_id, callback_url, callback_secret_name)
+        if explicit_additional_dirs:
+            request += (tuple(normalized_additional_dirs),)
         async with self._lock:
             if request_id is not None and request_id in self._requests:
                 previous_fp, task_id = self._requests[request_id]
@@ -824,6 +867,10 @@ class Registry:
                     raise ValueError('follow-up ref must be the same repository ref')
                 if cloud and (session.remote.get('resumable') is False or session.proc_state == ProcState.dead):
                     raise ValueError('cloud session was terminated and cannot be resumed')
+                if session.proc_state == ProcState.dead:
+                    raise ValueError(
+                        f"session {session.session_id} has been ended; start a new session (omit session_id)"
+                    )
                 if not cloud and Path(session.cwd).resolve() != cwd_path.resolve():
                     raise ValueError(
                         f"session {session.session_id} is bound to {session.cwd}; "
@@ -860,6 +907,11 @@ class Registry:
                 session.title = title
             if session_id is None:
                 session.cwd = resolved_cwd
+            effective_additional_dirs = (
+                normalized_additional_dirs
+                if explicit_additional_dirs
+                else list(session.additional_directories)
+            )
             session.last_active_at = iso()
             session.remote_origin = session.remote_origin or remote_origin
             if caller_session_id:
@@ -871,6 +923,7 @@ class Registry:
                 agent=agent,
                 message=message,
                 cwd=session.cwd,
+                additional_directories=effective_additional_dirs,
                 repo=session.repo,
                 ref=session.ref,
                 remote={key: value for key, value in session.remote.items()
@@ -922,6 +975,7 @@ class Registry:
             "model": task.model,
             "effort": task.effort,
             "persisted": persisted,
+            **({"additional_directories": effective_additional_dirs} if effective_additional_dirs else {}),
             **({"request_id": request_id, "reused": False} if request_id is not None else {}),
         }
 
@@ -1644,23 +1698,24 @@ class Registry:
         for session in self.sessions.values():
             if active_only and session.proc_state in {ProcState.dead, ProcState.idle_unloaded}:
                 continue
-            rows.append(
-                {
-                    "session_id": session.session_id,
-                    "agent": session.agent,
-                    "cwd": session.cwd,
-                    "repo": session.repo,
-                    "ref": session.ref,
-                    "remote": session.remote,
-                    "native_session_id": session.native_session_id,
-                    "proc_state": session.proc_state.value,
-                    "turns": session.turns,
-                    "title": session.title,
-                    "model": session.model,
-                    "effort": session.effort,
-                    "last_active_at": session.last_active_at,
-                }
-            )
+            row: dict[str, Any] = {
+                "session_id": session.session_id,
+                "agent": session.agent,
+                "cwd": session.cwd,
+                "repo": session.repo,
+                "ref": session.ref,
+                "remote": session.remote,
+                "native_session_id": session.native_session_id,
+                "proc_state": session.proc_state.value,
+                "turns": session.turns,
+                "title": session.title,
+                "model": session.model,
+                "effort": session.effort,
+                "last_active_at": session.last_active_at,
+            }
+            if session.additional_directories:
+                row["additional_directories"] = list(session.additional_directories)
+            rows.append(row)
         return rows
 
     async def session_scope(self) -> dict:

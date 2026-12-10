@@ -72,6 +72,7 @@ class BridgeService:
         agent: str,
         message: str,
         cwd: str | None = None,
+        additional_directories: list[str] | None = None,
         session_id: str | None = None,
         model: str | None = None,
         effort: str | None = None,
@@ -84,12 +85,13 @@ class BridgeService:
         callback_url: str | None = None,
         callback_secret_name: str | None = None,
     ) -> dict[str, Any]:
-        """Start a worker turn. Local workers require an absolute existing cwd. Cloud workers ignore cwd and accept optional repo/ref overrides; follow-ups keep their repository/ref. Cloud Cursor model is a model ID; Devin model is a mode, or effort maps off/low/medium/high/max to fast/lite/normal/ultra/ultra. Remote results carry provider IDs, URLs and PRs rather than local file changes. Cancelling Devin terminates the remote session permanently. Local model/effort behavior is unchanged. Pass session_id to continue. Set user_requested=true only when the user explicitly asked for a worker (required in manual mode). Rejected when coordinator.dispatch_enabled is false. For retry deduplication, supply a UUID request_id on the first call and replay the same ID and original arguments; identical retries reuse the task, different arguments are rejected. Bindings are lost on restart and are not shared with other instances. Returns immediately."""
+        """Start a worker turn. Local workers require an absolute existing cwd. Optional additional_directories (ACP workers only) mounts extra existing absolute workspace roots alongside cwd via ACP additionalDirectories. Cloud workers ignore cwd and accept optional repo/ref overrides; follow-ups keep their repository/ref. Cloud Cursor model is a model ID; Devin model is a mode, or effort maps off/low/medium/high/max to fast/lite/normal/ultra/ultra. Remote results carry provider IDs, URLs and PRs rather than local file changes. Cancelling Devin terminates the remote session permanently. Local model/effort behavior is unchanged. Pass session_id to continue. Set user_requested=true only when the user explicitly asked for a worker (required in manual mode). Rejected when coordinator.dispatch_enabled is false. For retry deduplication, supply a UUID request_id on the first call and replay the same ID and original arguments; identical retries reuse the task, different arguments are rejected. Bindings are lost on restart and are not shared with other instances. Returns immediately."""
         try:
             result = await self.registry.dispatch_task(
                 agent=agent,
                 message=message,
                 cwd=cwd,
+                additional_directories=additional_directories,
                 session_id=session_id,
                 model=model,
                 effort=effort,
