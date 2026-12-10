@@ -24,6 +24,7 @@ from acp.schema import (
 
 from agent_bridge.acp_config import config_option_values
 from agent_bridge.adapters.base import STDIO_LIMIT, Adapter
+from agent_bridge.antigravity_projects import prepare_agy_project_args
 from agent_bridge.claude_meta import (
     CLAUDE_MODE_BYPASS,
     apply_claude_gateway_env,
@@ -873,6 +874,9 @@ class AcpAdapter(Adapter):
                     "model_discovery", session, kind="unsupported_model",
                 )
             cmd = with_cursor_cli_model(cmd, session.model)
+        effective_cwd = self.agent.cwd or session.cwd or None
+        if effective_cwd:
+            cmd = prepare_agy_project_args(cmd, effective_cwd)
         env = self._enforce_spawn_env(env)
         kwargs: dict[str, Any] = {}
         if self.worker_tokens is not None and hub_worker_context.get().get('AGENT_BRIDGE_HUB') != 'off':
@@ -885,7 +889,7 @@ class AcpAdapter(Adapter):
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             env=env,
-            cwd=self.agent.cwd or session.cwd or None,
+            cwd=effective_cwd,
             limit=STDIO_LIMIT,
             **kwargs,
         )
