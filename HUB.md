@@ -87,6 +87,7 @@ JSON request keys match the corresponding MCP tool arguments.
 | GET | `/v1/tasks/{id}/result?cursor=0&max_chars=20000` | get_result |
 | POST | `/v1/tasks/{id}/cancel` | cancel_task |
 | GET | `/v1/sessions?active_only=false` | list_sessions |
+| POST | `/v1/sessions` | bind_session: `agent`, `cwd`, `native_session_id`; optional `title` — registers an unloaded Bridge session pointing at a worker's existing conversation id; nothing is sent until the next `dispatch_task` on that `session_id` |
 | GET | `/v1/sessions/{id}/transcript?offset=0&limit=50&kinds=message_chunk` | get_transcript |
 | DELETE | `/v1/sessions/{id}` | end_session |
 | POST | `/v1/agents/{agent}/invoke` | dispatch + wait + first result page; message, cwd, optional timeout_sec and dispatch options |
@@ -104,6 +105,7 @@ curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 curl -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8765/v1/tasks/TASK_ID/wait?timeout_sec=180'
 curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8765/v1/tasks/TASK_ID/result
 agent-bridge call list_sessions --active_only true
+agent-bridge call bind_session --agent kimi --cwd /absolute/project --native_session_id NATIVE_SESSION_ID
 agent-bridge ask codex 'Review this project' --cwd /absolute/project --timeout 180
 agent-bridge ask opencode 'Review this project' --cwd /absolute/project --model opendesign/deepseek-v4.1-flash-eco --effort high
 ```
@@ -116,6 +118,14 @@ worker/provider. `call invoke` and `call dispatch_task` also accept `--model` an
 A wait timeout is not failure. Invoke returns only the first result page; check
 status and retrieve further pages with get_result. Manual coordinator policy
 still requires `user_requested:true` on dispatch/invoke (use `call invoke`).
+
+To continue an existing conversation from an ACP worker (`protocol = "acp"` and
+`revivable = true`, e.g. `kimi` or `claude`), call `bind_session` (`POST /v1/sessions`).
+It sends nothing to the worker immediately; the next `dispatch_task` on the
+returned `session_id` restores `native_session_id` via `session/resume` (or
+`session/load`). If the worker does not recognize the id, the turn fails with
+`failure.category == "session_restore_failed"` without starting a fresh session.
+Worker bearer tokens cannot call `bind_session`.
 
 ## Peer calls and security
 

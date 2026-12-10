@@ -179,3 +179,19 @@ class BridgeService:
             return {"ok": True, **await self.registry.end_session(session_id)}
         except Exception as exc:
             return _error(exc)
+
+    async def bind_session(
+        self,
+        agent: str,
+        cwd: str,
+        native_session_id: str,
+        title: str | None = None,
+    ) -> dict[str, Any]:
+        """Register a session that continues a conversation an ACP worker already has. Nothing is sent to the worker by this call: it records an unloaded Bridge session pointing at native_session_id (the worker's own conversation id, the kind list_sessions reports) for that worker and project folder, and returns its session_id. Then call dispatch_task with that session_id: Bridge restores the conversation first with session/resume (or session/load), and every later turn continues it. If the worker does not recognize the session id, the task ends with failure.category == 'session_restore_failed' and no new session is started. The worker must have protocol = 'acp' and revivable = true; native_session_id has no whitespace or unprintable characters; cwd is an absolute existing folder, as for dispatch_task; title is optional. Rejected when coordinator.dispatch_enabled is false."""
+        try:
+            result = await self.registry.bind_session(
+                agent=agent, cwd=cwd, native_session_id=native_session_id, title=title
+            )
+            return {"ok": True, **result}
+        except Exception as exc:
+            return _error(exc)

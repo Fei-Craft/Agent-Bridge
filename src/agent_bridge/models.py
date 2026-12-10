@@ -113,6 +113,7 @@ class Session(BaseModel):
     ref: str | None = None
     remote: dict[str, Any] = Field(default_factory=dict)
     native_session_id: str | None = None
+    bound: bool = False
     proc_state: ProcState = ProcState.idle_unloaded
     model: Selection | None = None
     effort: EffortSelection | None = None
@@ -133,6 +134,7 @@ class TaskFailure(BaseModel):
     prompt_may_have_been_sent: bool
     exit_code: int | None = None
     stderr_summary: str | None = None
+    category: str | None = None
 
 
 class Task(BaseModel):

@@ -92,6 +92,9 @@ NESTED_CANCEL_ERROR = (
 NESTED_END_SESSION_ERROR = (
     "session shutdown is disabled: this Agent Bridge instance was inherited inside a worker process"
 )
+NESTED_BIND_SESSION_ERROR = (
+    "session binding is disabled: this Agent Bridge instance was inherited inside a worker process"
+)
 
 RESULT_TAIL = 6000
 # Explicit get_result calls can read up to this many characters per page.
@@ -102,6 +105,9 @@ RESULT_STORE_MAX = 30000
 # not grow without bound over a long-lived Bridge.
 TASK_KEEP_PER_SESSION = 20
 FILES_CHANGED_MAX = 200
+# Longest native session id bind_session accepts; a worker's own id is a short
+# token, and an unbounded one would be written to state.json on every save.
+NATIVE_SESSION_ID_MAX = 200
 SESSION_KEEP_INACTIVE = 50
 SESSION_RETAIN_SEC = 14 * 86400
 TASK_KEEP_TOTAL = 200
@@ -1426,6 +1432,11 @@ class Registry:
                 " MiniMax Code observed_model is the provider/model slug Bridge matched; "
                 "observed_effort is the thinkingEffort it set. Neither is a live sampler."
             )
+        if task.failure and task.failure.category == "session_restore_failed":
+            hint += (
+                " The worker's own session could not be restored and no new one was started in "
+                "its place; start a new session (omit session_id) and re-supply the context."
+            )
         if task.files_changed_truncated:
             hint += (
                 f" files_changed lists the first {FILES_CHANGED_MAX} of "
@@ -1693,3 +1704,88 @@ class Registry:
         session.pid = None
         self.save()
         return {"session_id": session_id, "proc_state": session.proc_state.value}
+
+    async def bind_session(
+        self,
+        agent: str,
+        cwd: str,
+        native_session_id: str,
+        title: str | None = None,
+    ) -> dict:
+        """Register a session that continues a conversation the worker already has.
+
+        Nothing is sent to the worker here. The session is recorded unloaded,
+        pointing at ``native_session_id``, and the next turn on it goes through
+        the restore path: the worker is asked to restore that session, or the
+        turn fails as ``session_restore_failed``. That is why the worker has to
+        be revivable: under ``revivable = false`` that turn would start a new
+        session instead, without the conversation the caller meant to continue.
+
+        It is also why the worker has to be an ACP one. Only an ACP restore
+        (``session/resume`` or ``session/load``) answers whether the worker
+        actually has ``native_session_id``. A non-ACP CLI worker cannot check
+        or verify whether an arbitrary native conversation id existed.
+        """
+        if not self.dispatch_enabled:
+            raise RuntimeError(NESTED_BIND_SESSION_ERROR)
+        if agent not in self.config.agents:
+            raise ValueError(f"unknown agent {agent}")
+        agent_cfg = self.config.get(agent)
+        if agent_cfg.protocol != "acp":
+            raise ValueError(
+                f"{agent} uses protocol = {agent_cfg.protocol!r}: "
+                "a bound session is continued by having the worker restore it over ACP (session/resume or session/load); "
+                "only protocol = 'acp' workers can bind an existing session"
+            )
+        if not agent_cfg.revivable:
+            raise ValueError(
+                f"{agent} is configured revivable = false: a bound session is continued by having the worker restore it "
+                "on its next turn, so the worker must have revivable = true to bind"
+            )
+        if not cwd:
+            raise ValueError("cwd is required for local agents")
+        cwd_path = Path(cwd)
+        if not cwd_path.is_absolute():
+            raise ValueError("cwd must be an absolute path")
+        if not cwd_path.exists():
+            raise ValueError(f"cwd does not exist: {cwd_path}")
+        if not cwd_path.is_dir():
+            raise ValueError(f"cwd is not a directory: {cwd_path}")
+        resolved_cwd = str(cwd_path.resolve())
+        native = (native_session_id or "").strip()
+        if not native:
+            raise ValueError("native_session_id is required")
+        if len(native) > NATIVE_SESSION_ID_MAX:
+            raise ValueError(f"native_session_id must be at most {NATIVE_SESSION_ID_MAX} characters")
+        # The space is printable, so whitespace is refused on its own; every
+        # other character has to be printable, which leaves out control,
+        # format, surrogate, private-use and unassigned ones.
+        if any(char.isspace() or not char.isprintable() for char in native):
+            raise ValueError(
+                "native_session_id must not contain whitespace or unprintable characters "
+                "(control, format, surrogate, private-use or unassigned)"
+            )
+        async with self._lock:
+            session = Session(
+                session_id=_new_id("sess"),
+                agent=agent,
+                cwd=resolved_cwd,
+                native_session_id=native,
+                bound=True,
+                title=(title or "").strip() or None,
+            )
+            self._stamp_owner(session)
+            self.sessions[session.session_id] = session
+            # As with a dispatch, the row must be on disk before the caller
+            # goes on: a Bridge that restarts before the first turn would
+            # otherwise have lost the session. Failure degrades to
+            # persisted=False, never a rejected bind.
+            self.save()
+            persisted = await self.flush_state()
+        return {
+            "session_id": session.session_id,
+            "agent": agent,
+            "cwd": resolved_cwd,
+            "native_session_id": native,
+            "persisted": persisted,
+        }

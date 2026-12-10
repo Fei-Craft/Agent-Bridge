@@ -683,6 +683,7 @@ class _Live:
         # config options; the legacy demo read DSH_ACP_* spawn env instead.
         self.dsh_native_acp = False
         self.dsh_env_model: str | None = None
+        self.supports_resume = False
         # Warnings raised outside a turn (e.g. during ensure_session);
         # drained into the next TurnResult.
         self.pending_warnings: list[str] = []
@@ -736,10 +737,15 @@ class AcpAdapter(Adapter):
         self, exc: Exception, operation: str, session: Session | None = None, *,
         proc: asyncio.subprocess.Process | None = None, stderr: str | None = None,
         prompt_may_have_been_sent: bool = False, kind: str | None = None,
+        category: str | None = None,
     ) -> AcpError:
         if isinstance(exc, AcpError):
+            if category is not None:
+                exc.failure.category = category
             return exc
         if isinstance(exc.__cause__, AcpError):
+            if category is not None:
+                exc.__cause__.failure.category = category
             return type(exc.__cause__)(str(exc), exc.__cause__.failure)
         live = self._live.get(session.session_id) if session else None
         proc = proc if proc is not None else live.proc if live else None
@@ -761,6 +767,7 @@ class AcpAdapter(Adapter):
             operation=operation, kind=kind, exit_code=exit_code,
             prompt_may_have_been_sent=prompt_may_have_been_sent,
             stderr_summary=_stderr_summary(stderr if stderr is not None else live.stderr_tail if live else ""),
+            category=category,
         )
         error_type = (
             RpcTimeoutError if kind == "timeout" else
@@ -913,7 +920,7 @@ class AcpAdapter(Adapter):
             if self.agent.name == "cursor"
             else None
         )
-        await self._rpc(
+        init_resp = await self._rpc(
             live.conn.initialize(
                 protocol_version=PROTOCOL_VERSION,
                 client_info=Implementation(name="agent-bridge", version="0.1.0"),
@@ -922,6 +929,9 @@ class AcpAdapter(Adapter):
             "initialize",
             session,
         )
+        agent_caps = getattr(init_resp, "agent_capabilities", None)
+        session_caps = getattr(agent_caps, "session_capabilities", None)
+        live.supports_resume = getattr(session_caps, "resume", None) is not None
         if self.agent.name == "dsh":
             live.dsh_native_acp = command_has_native_acp(cmd)
             if live.dsh_native_acp:
@@ -1656,28 +1666,53 @@ class AcpAdapter(Adapter):
         native = session.native_session_id
         load_failure: Exception | None = None
         if native and self.can_revive():
-            use_resume = self.agent.name in _RESUME_AGENTS or (
-                self.agent.name == "dsh" and live.dsh_native_acp
+            use_resume = (
+                self.agent.name in _RESUME_AGENTS
+                or (self.agent.name == "dsh" and live.dsh_native_acp)
+                or live.supports_resume
             )
+            what = "session/resume" if use_resume else "session/load"
             try:
                 revived = await self._rpc(
                     self._call_load_session(live.conn, session.cwd, native, use_resume=use_resume),
-                    "session/resume" if use_resume else "session/load",
+                    what,
                     session,
                 )
-            except RpcTimeoutError:
+            except RpcTimeoutError as exc:
                 # The worker is already dead; a new_session on the same
                 # connection cannot succeed.
+                if session.bound:
+                    exc.failure.category = "session_restore_failed"
                 raise
-            except AcpUnavailableError:
+            except AcpUnavailableError as exc:
+                if session.bound:
+                    exc.failure.category = "session_restore_failed"
                 raise
             except Exception as exc:
+                if session.bound:
+                    if session.session_id in self._live:
+                        await self.shutdown(session)
+                    raise self._failure(
+                        exc, what, session, category="session_restore_failed"
+                    ) from exc
                 log.warning("session/load failed for %s; creating a new session: %s", session.session_id, _redact_diagnostic(str(exc)))
                 load_failure = exc
             else:
                 self._remember_config_options(live, revived)
                 await self._sync_selection(live, session)
                 return
+        elif native and session.bound:
+            await self.shutdown(session)
+            raise self._failure(
+                RuntimeError(
+                    f"cannot restore bound session {session.session_id}: "
+                    f"{self.agent.name} has revivable = false"
+                ),
+                "session/load",
+                session,
+                kind="unsupported_restore",
+                category="session_restore_failed",
+            )
         created = await self._rpc(
             self._call_new_session(live.conn, session.cwd, self._new_session_meta(session)),
             "session/new",

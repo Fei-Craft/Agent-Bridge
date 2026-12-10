@@ -33,6 +33,7 @@ ROUTES = {
     'list_sessions': ('GET', '/v1/sessions', None),
     'get_transcript': ('GET', '/v1/sessions/{session_id}/transcript', 'session_id'),
     'end_session': ('DELETE', '/v1/sessions/{session_id}', 'session_id'),
+    'bind_session': ('POST', '/v1/sessions', None),
     'invoke': ('POST', '/v1/agents/{agent}/invoke', 'agent'),
 }
 
