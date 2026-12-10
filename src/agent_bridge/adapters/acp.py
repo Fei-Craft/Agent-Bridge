@@ -7,7 +7,7 @@ import logging
 import re
 import subprocess
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -683,6 +683,8 @@ class _Live:
         # config options; the legacy demo read DSH_ACP_* spawn env instead.
         self.dsh_native_acp = False
         self.dsh_env_model: str | None = None
+        self.supports_additional_directories = False
+        self.applied_additional_directories: tuple[str, ...] = ()
         # Warnings raised outside a turn (e.g. during ensure_session);
         # drained into the next TurnResult.
         self.pending_warnings: list[str] = []
@@ -913,7 +915,7 @@ class AcpAdapter(Adapter):
             if self.agent.name == "cursor"
             else None
         )
-        await self._rpc(
+        init_resp = await self._rpc(
             live.conn.initialize(
                 protocol_version=PROTOCOL_VERSION,
                 client_info=Implementation(name="agent-bridge", version="0.1.0"),
@@ -922,6 +924,9 @@ class AcpAdapter(Adapter):
             "initialize",
             session,
         )
+        agent_caps = getattr(init_resp, "agent_capabilities", None)
+        session_caps = getattr(agent_caps, "session_capabilities", None)
+        live.supports_additional_directories = getattr(session_caps, "additional_directories", None) is not None
         if self.agent.name == "dsh":
             live.dsh_native_acp = command_has_native_acp(cmd)
             if live.dsh_native_acp:
@@ -941,15 +946,33 @@ class AcpAdapter(Adapter):
             return dict(base or {})
         return grok_session_meta(base, session.model, session.effort)
 
-    async def _call_new_session(self, conn: Any, cwd: str, meta: dict[str, Any] | None) -> Any:
+    async def _call_new_session(
+        self,
+        conn: Any,
+        cwd: str,
+        meta: dict[str, Any] | None,
+        *,
+        additional_directories: Sequence[str] | None = None,
+    ) -> Any:
         extra = dict(meta or {})
+        if additional_directories:
+            extra["additional_directories"] = list(additional_directories)
         return await conn.new_session(cwd=cwd, mcp_servers=[], **extra)
 
     async def _call_load_session(
-        self, conn: Any, cwd: str, native_id: str, *, use_resume: bool | None = None
+        self,
+        conn: Any,
+        cwd: str,
+        native_id: str,
+        *,
+        use_resume: bool | None = None,
+        additional_directories: Sequence[str] | None = None,
     ) -> Any:
         if use_resume is None:
             use_resume = self.agent.name in _RESUME_AGENTS
+        extra: dict[str, Any] = {}
+        if additional_directories:
+            extra["additional_directories"] = list(additional_directories)
         if use_resume:
             # kimi/opencode/claude/zcode/minimax replay persisted history as
             # session/update on load; resume skips it. Native dsh implements
@@ -958,12 +981,14 @@ class AcpAdapter(Adapter):
                 session_id=native_id,
                 cwd=cwd,
                 mcp_servers=[],
+                **extra,
             )
         return await conn.load_session(
             cwd=cwd,
             session_id=native_id,
             mcp_servers=[],
             noReplay=True,
+            **extra,
         )
 
     async def _call_grok_set_model(
@@ -1625,7 +1650,17 @@ class AcpAdapter(Adapter):
             current_effort, _offered = config_option_values(live.config_options, "reasoning_effort")
             live.applied_effort = current_effort or None
 
-    async def ensure_session(self, session: Session) -> None:
+    async def ensure_session(
+        self,
+        session: Session,
+        additional_directories: Sequence[str] | None = None,
+    ) -> None:
+        wanted_dirs = (
+            tuple(additional_directories)
+            if additional_directories is not None
+            else tuple(session.additional_directories)
+        )
+        prior_dirs: tuple[str, ...] | None = None
         live = self._live.get(session.session_id)
         if (
             live
@@ -1649,19 +1684,59 @@ class AcpAdapter(Adapter):
                 )
                 session.native_session_id = None
                 await self.shutdown(session)
-            else:
+            elif wanted_dirs == live.applied_additional_directories:
                 await self._sync_selection(live, session)
                 return
+            elif wanted_dirs and not live.supports_additional_directories:
+                raise self._failure(
+                    ValueError(
+                        f"{self.agent.name} does not advertise additionalDirectories capability "
+                        "(sessionCapabilities.additionalDirectories); additional_directories cannot be applied"
+                    ),
+                    "session/configure",
+                    session,
+                    kind="unsupported_config",
+                )
+            elif not self.can_revive():
+                raise self._failure(
+                    ValueError(
+                        f"{self.agent.name} cannot change additional_directories on a live session when "
+                        "revivable = false; start a new session (omit session_id) to change workspace folders"
+                    ),
+                    "session/configure",
+                    session,
+                    kind="unsupported_config",
+                )
+            else:
+                prior_dirs = live.applied_additional_directories
+                await self.shutdown(session)
         live = await self._spawn(session)
         native = session.native_session_id
         load_failure: Exception | None = None
-        if native and self.can_revive():
-            use_resume = self.agent.name in _RESUME_AGENTS or (
-                self.agent.name == "dsh" and live.dsh_native_acp
+        use_resume = self.agent.name in _RESUME_AGENTS or (
+            self.agent.name == "dsh" and live.dsh_native_acp
+        )
+        if wanted_dirs and not live.supports_additional_directories:
+            await self.shutdown(session)
+            raise self._failure(
+                ValueError(
+                    f"{self.agent.name} does not advertise additionalDirectories capability "
+                    "(sessionCapabilities.additionalDirectories); additional_directories cannot be applied"
+                ),
+                ("session/resume" if use_resume else "session/load") if (native and self.can_revive()) else "session/new",
+                session,
+                kind="unsupported_config",
             )
+        if native and self.can_revive():
             try:
                 revived = await self._rpc(
-                    self._call_load_session(live.conn, session.cwd, native, use_resume=use_resume),
+                    self._call_load_session(
+                        live.conn,
+                        session.cwd,
+                        native,
+                        use_resume=use_resume,
+                        additional_directories=wanted_dirs,
+                    ),
                     "session/resume" if use_resume else "session/load",
                     session,
                 )
@@ -1675,17 +1750,33 @@ class AcpAdapter(Adapter):
                 log.warning("session/load failed for %s; creating a new session: %s", session.session_id, _redact_diagnostic(str(exc)))
                 load_failure = exc
             else:
+                live.applied_additional_directories = wanted_dirs
+                session.additional_directories = list(wanted_dirs)
+                previous = prior_dirs if prior_dirs is not None else tuple(session.additional_directories)
+                removed = [item for item in previous if item not in wanted_dirs]
+                if removed:
+                    live.pending_warnings.append(
+                        f"additional_directories removed {removed}; some ACP workers retain previously mounted "
+                        "additional directories on resume until a new session is started"
+                    )
                 self._remember_config_options(live, revived)
                 await self._sync_selection(live, session)
                 return
         created = await self._rpc(
-            self._call_new_session(live.conn, session.cwd, self._new_session_meta(session)),
+            self._call_new_session(
+                live.conn,
+                session.cwd,
+                self._new_session_meta(session),
+                additional_directories=wanted_dirs,
+            ),
             "session/new",
             session,
         )
         # Adopt the new id before any fallible bookkeeping: a transcript write
         # failure must not leave the session pointing at the rejected id.
         session.native_session_id = created.session_id
+        live.applied_additional_directories = wanted_dirs
+        session.additional_directories = list(wanted_dirs)
         if load_failure is not None:
             # H-05: the coordinator must see that its session lost context.
             # pending_warnings lands on the next turn's task.warnings; the
@@ -1719,7 +1810,7 @@ class AcpAdapter(Adapter):
         if live is not None:
             live.stderr_tail = ""
         try:
-            await self.ensure_session(session)
+            await self.ensure_session(session, additional_directories=task.additional_directories)
         except Exception as exc:
             raise self._failure(exc, "process_start", session) from None
         live = self._live[session.session_id]

@@ -121,6 +121,7 @@ async def dispatch_task(
     agent: str,
     message: str,
     cwd: str | None = None,
+    additional_directories: list[str] | None = None,
     session_id: str | None = None,
     model: str | None = None,
     effort: str | None = None,
@@ -134,10 +135,10 @@ async def dispatch_task(
     callback_secret_name: str | None = None,
     callback_secret: str | None = None,
 ) -> dict[str, Any]:
-    """Start a worker turn. Local workers require an absolute existing cwd. Cloud workers ignore cwd and accept optional repo/ref overrides; follow-ups keep their repository/ref. Cloud Cursor model is a model ID; Devin model is a mode, or effort maps off/low/medium/high/max to fast/lite/normal/ultra/ultra. Remote results carry provider IDs, URLs and PRs rather than local file changes. Cancelling Devin terminates the remote session permanently. Local model/effort behavior is unchanged. Pass session_id to continue. Set user_requested=true only when the user explicitly asked for a worker (required in manual mode). Rejected when coordinator.dispatch_enabled is false. For retry deduplication, supply a UUID request_id on the first call and replay the same ID and original arguments; identical retries reuse the task, different arguments are rejected. Bindings are lost on restart and are not shared with other instances. Returns immediately."""
+    """Start a worker turn. Local workers require an absolute existing cwd. Optional additional_directories (ACP workers only) mounts extra existing absolute workspace roots alongside cwd via ACP additionalDirectories. Cloud workers ignore cwd and accept optional repo/ref overrides; follow-ups keep their repository/ref. Cloud Cursor model is a model ID; Devin model is a mode, or effort maps off/low/medium/high/max to fast/lite/normal/ultra/ultra. Remote results carry provider IDs, URLs and PRs rather than local file changes. Cancelling Devin terminates the remote session permanently. Local model/effort behavior is unchanged. Pass session_id to continue. Set user_requested=true only when the user explicitly asked for a worker (required in manual mode). Rejected when coordinator.dispatch_enabled is false. For retry deduplication, supply a UUID request_id on the first call and replay the same ID and original arguments; identical retries reuse the task, different arguments are rejected. Bindings are lost on restart and are not shared with other instances. Returns immediately."""
     if callback_secret is not None:
         return _error(ValueError('raw callback_secret is not accepted; use callback_secret_name from the keyring'))
-    return await _service(ctx).dispatch_task(agent=agent, message=message, cwd=cwd, session_id=session_id, model=model, effort=effort, title=title, user_requested=user_requested, request_id=request_id, repo=repo, ref=ref, notify_caller=notify_caller, callback_url=callback_url, callback_secret_name=callback_secret_name)
+    return await _service(ctx).dispatch_task(agent=agent, message=message, cwd=cwd, additional_directories=additional_directories, session_id=session_id, model=model, effort=effort, title=title, user_requested=user_requested, request_id=request_id, repo=repo, ref=ref, notify_caller=notify_caller, callback_url=callback_url, callback_secret_name=callback_secret_name)
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -149,15 +150,17 @@ async def wait_task(ctx: Context, task_id: str, timeout_sec: float = DEFAULT_WAI
 @mcp.tool()
 async def invoke_agent(
     ctx: Context, agent: str, message: str, cwd: str | None = None,
+    additional_directories: list[str] | None = None,
     session_id: str | None = None, model: str | None = None, effort: str | None = None,
     repo: str | None = None, ref: str | None = None, user_requested: bool = False,
     timeout_sec: float | None = None,
 ) -> dict[str, Any]:
-    """Call a worker and wait for its terminal result, with periodic MCP progress. No default wait cap. Some clients impose absolute tool deadlines: use dispatch_task with async notification instead. A timeout returns the running task ID; it does not cancel work."""
+    """Call a worker and wait for its terminal result, with periodic MCP progress. No default wait cap. Some clients impose absolute tool deadlines: use dispatch_task with async notification instead. A timeout returns the running task ID; it does not cancel work. Optional additional_directories (ACP workers only) mounts extra existing workspace roots alongside cwd."""
     if timeout_sec is not None and timeout_sec < 0:
         return _error(ValueError('timeout_sec must be non-negative'))
     service = _service(ctx)
     result = await service.dispatch_task(agent=agent, message=message, cwd=cwd,
+        additional_directories=additional_directories,
         session_id=session_id, model=model, effort=effort, repo=repo, ref=ref, user_requested=user_requested)
     if not result['ok']:
         return result

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 from pathlib import Path
@@ -17,6 +18,8 @@ from acp.schema import (
     NewSessionResponse,
     PromptCapabilities,
     PromptResponse,
+    SessionAdditionalDirectoriesCapabilities,
+    SessionCapabilities,
     Usage,
 )
 
@@ -24,6 +27,13 @@ from acp.schema import (
 def _record_effect(path: str) -> None:
     with Path(path).open("a", encoding="utf-8") as marker:
         marker.write("executed\n")
+
+
+def _record_event(event: str, **fields: Any) -> None:
+    path = os.environ.get("BRIDGE_ECHO_EVENTS_FILE")
+    if path:
+        with Path(path).open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"event": event, **fields}) + "\n")
 
 
 class EchoAgent:
@@ -47,28 +57,55 @@ class EchoAgent:
             sys.stderr.flush()
             await asyncio.sleep(0.5)
             raise RequestError.auth_required()
+        _record_event("initialize")
+        session_caps = (
+            SessionCapabilities(additional_directories=SessionAdditionalDirectoriesCapabilities())
+            if os.environ.get("BRIDGE_ECHO_ADDITIONAL_DIRS") == "1"
+            else None
+        )
         return InitializeResponse(
             protocol_version=protocol_version,
             agent_capabilities=AgentCapabilities(
                 prompt_capabilities=PromptCapabilities(image=False, audio=False, embedded_context=False),
                 load_session=True,
+                session_capabilities=session_caps,
             ),
             agent_info=Implementation(name="echo", version="0.0.1"),
         )
 
-    async def new_session(self, cwd: str, mcp_servers=None, **kwargs: Any) -> NewSessionResponse:
+    async def new_session(
+        self, cwd: str, mcp_servers=None, additional_directories: list[str] | None = None, **kwargs: Any
+    ) -> NewSessionResponse:
         if os.environ.get("BRIDGE_ECHO_FAILURE") == "new":
             raise RequestError.auth_required()
+        _record_event(
+            "new_session",
+            cwd=cwd,
+            additional_directories=list(additional_directories or []),
+        )
         self._ready = True
         return NewSessionResponse(session_id=self._session_id)
 
-    async def load_session(self, cwd: str, session_id: str, mcp_servers=None, **kwargs: Any) -> None:
+    async def load_session(
+        self,
+        cwd: str,
+        session_id: str,
+        mcp_servers=None,
+        additional_directories: list[str] | None = None,
+        **kwargs: Any,
+    ) -> None:
         if os.environ.get("BRIDGE_ECHO_FAILURE") == "load":
             raise RequestError.auth_required()
         if os.environ.get("BRIDGE_ECHO_FAILURE") == "load_internal":
             # Generic failure (not "unavailable"): Bridge should fall back to
             # session/new and mark the switch visibly (H-05).
             raise RequestError(-32603, "native session data corrupt")
+        _record_event(
+            "load_session",
+            cwd=cwd,
+            session_id=session_id,
+            additional_directories=list(additional_directories or []),
+        )
         self._session_id = session_id
         self._ready = True
         return None
@@ -83,6 +120,7 @@ class EchoAgent:
         if os.environ.get("BRIDGE_ECHO_FAILURE") == "prompt_hang":
             await asyncio.to_thread(_record_effect, os.environ["BRIDGE_ECHO_MARKER"])
             await asyncio.Event().wait()
+        _record_event("prompt", session_id=session_id)
         text = ""
         for block in prompt:
             piece = getattr(block, "text", None)

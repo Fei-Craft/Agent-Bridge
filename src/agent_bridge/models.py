@@ -125,6 +125,7 @@ class Session(BaseModel):
     image_name: str | None = None
     owner_pid: int | None = None
     owner_create_time: float | None = None
+    additional_directories: list[str] = Field(default_factory=list)
 
 
 class TaskFailure(BaseModel):
@@ -177,6 +178,7 @@ class Task(BaseModel):
     finished_at: str | None = None
     owner_pid: int | None = None
     owner_create_time: float | None = None
+    additional_directories: list[str] = Field(default_factory=list)
 
 
 class TranscriptEvent(BaseModel):
