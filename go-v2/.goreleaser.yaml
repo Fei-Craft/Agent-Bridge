@@ -1,0 +1,94 @@
+version: 2
+
+project_name: agent-bridge
+
+before:
+  hooks:
+    - go mod verify
+    - go vet ./...
+
+builds:
+  - id: agent-bridge-linux
+    main: ./cmd/agent-bridge
+    binary: agent-bridge
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/Fei-Craft/Agent-Bridge/go-v2/internal/version.Version={{.Version}}
+      - -X github.com/Fei-Craft/Agent-Bridge/go-v2/internal/version.Commit={{.ShortCommit}}
+      - -X github.com/Fei-Craft/Agent-Bridge/go-v2/internal/version.Date={{.Date}}
+
+  - id: agent-bridge-windows
+    main: ./cmd/agent-bridge
+    binary: agent-bridge
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/Fei-Craft/Agent-Bridge/go-v2/internal/version.Version={{.Version}}
+      - -X github.com/Fei-Craft/Agent-Bridge/go-v2/internal/version.Commit={{.ShortCommit}}
+      - -X github.com/Fei-Craft/Agent-Bridge/go-v2/internal/version.Date={{.Date}}
+
+  # Note: darwin CGO builds require a macOS runner (or macOS SDK cross-toolchain).
+  - id: agent-bridge-darwin
+    main: ./cmd/agent-bridge
+    binary: agent-bridge
+    env:
+      - CGO_ENABLED=1
+      - MACOSX_DEPLOYMENT_TARGET=12.0
+    goos:
+      - darwin
+    goarch:
+      - arm64
+      - amd64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/Fei-Craft/Agent-Bridge/go-v2/internal/version.Version={{.Version}}
+      - -X github.com/Fei-Craft/Agent-Bridge/go-v2/internal/version.Commit={{.ShortCommit}}
+      - -X github.com/Fei-Craft/Agent-Bridge/go-v2/internal/version.Date={{.Date}}
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+      - embed/ORCHESTRATION.md
+      - embed/ORCHESTRATION.zh-CN.md
+
+checksum:
+  name_template: "checksums.txt"
+  algorithm: sha256
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-next"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"

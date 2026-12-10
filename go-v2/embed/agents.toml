@@ -1,0 +1,214 @@
+# Environment is first-class. Codex (and some MCP hosts) spawn this server
+# with a cleared process environment, then we spawn worker CLIs from that.
+# Interactive shell wrappers (PowerShell `function grok { $env:HTTPS_PROXY=... }`)
+# never run. Pin values in ~/.agent-bridge/agents.toml or inherit them back.
+
+[env]
+# Restore these from the Windows user/machine environment when missing.
+# API keys are optional passthroughs — none of them is required to list an agent.
+inherit = [
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "GROK_WEB_FETCH_PROXY",
+  "AGENT_BRIDGE_HTTP_PROXY",
+  "AGENT_BRIDGE_HTTPS_PROXY",
+  "AGENT_BRIDGE_NO_PROXY",
+  "DSH_HOME",
+  "KIMI_CODE_HOME",
+  "KIMI_SHELL_PATH",
+  "KIMI_API_KEY",
+  "KIMI_BASE_URL",
+  "KIMI_CODE_BASE_URL",
+  "KIMI_CODE_OAUTH_HOST",
+  "KIMI_OAUTH_HOST",
+  "KIMI_MODEL_BASE_URL",
+  "KIMI_MODEL_NAME",
+  "KIMI_MODEL_API_KEY",
+  "KIMI_MODEL_PROVIDER_TYPE",
+  "MOONSHOT_API_KEY",
+  "DEEPSEEK_API_KEY",
+  "OPENCODE_API_KEY",
+  "XAI_API_KEY",
+  "GROK_API_KEY",
+  "GROK_HOME",
+  "GROK_AUTH_PATH",
+  "GROK_CLI_CHAT_PROXY_BASE_URL",
+  "GROK_XAI_API_BASE_URL",
+  "GROK_MODELS_BASE_URL",
+  "GROK_MODELS_LIST_URL",
+  "GROK_OIDC_ISSUER",
+  "GROK_OIDC_CLIENT_ID",
+  "GROK_OAUTH2_ISSUER",
+  "GROK_OAUTH2_CLIENT_ID",
+  "GROK_LOCAL_AUTH",
+  "GROK_AUTH_PROVIDER_COMMAND",
+  "GROK_MANAGED_CONFIG_URL",
+  "GROK_CODE_XAI_API_KEY",
+  "OPENAI_API_KEY",
+  "OPENAI_BASE_URL",
+  "CODEX_API_KEY",
+  "CODEX_ACP_BIN",
+  "CODEX_PATH",
+  "CODEX_CLI_PATH",
+  "CODEX_HOME",
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_BASE_URL",
+  "CLAUDE_CODE_USE_BEDROCK",
+  "CLAUDE_CODE_USE_VERTEX",
+  "CLAUDE_CODE_USE_FOUNDRY",
+  "ANTHROPIC_DEFAULT_SONNET_MODEL",
+  "ANTHROPIC_DEFAULT_OPUS_MODEL",
+  "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+  "CLAUDE_CONFIG_DIR",
+  "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY",
+  "OPENROUTER_API_KEY",
+  "WINDSURF_API_KEY",
+  "ZCODE_HOME",
+  "ZCODE_BIN",
+  "ZCODE_NODE",
+  "ZCODE_MODEL",
+  "ZCODE_PROVIDER",
+  "ZCODE_BASE_URL",
+  "ZCODE_ACP_MODE",
+  "ZCODE_ACP_DEBUG",
+  "MINIMAX_DATA_DIR",
+  "MAVIS_DATA_DIR",
+  "MAVIS_REGION",
+  "MAVIS_BUILD_ENV",
+  "MAVIS_PROFILE",
+  "MCODE_CONFIG_DIR",
+  "MCODE_API_BASE_URL",
+  "MCODE_AUTH_BASE_URL",
+  "MCODE_REGION",
+  "MCODE_CLIENT_ID",
+  "MCODE_SCOPE",
+  "MCODE_AUTH_PROVIDER",
+  "GOOGLE_API_KEY",
+  "GEMINI_API_KEY",
+  "CLOUDFLARE_API_TOKEN",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "REQUESTS_CA_BUNDLE",
+  "CURL_CA_BUNDLE",
+  "NODE_EXTRA_CA_CERTS",
+  "PYTHONUTF8",
+  "PYTHONIOENCODING",
+  "LANG",
+  "LC_ALL",
+]
+# Last-resort discovery: PowerShell `grok` wrapper + Windows system proxy.
+discover_proxy = true
+
+[env.set]
+# Explicit values (do not commit secrets). Highest priority after per-agent env.
+# HTTPS_PROXY = "http://127.0.0.1:7897"
+
+[env.proxy]
+# Shorthand applied to HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, GROK_WEB_FETCH_PROXY.
+# url = "http://127.0.0.1:7897"
+# no_proxy = "localhost,127.0.0.1,::1"
+
+[server]
+# Optional idle self-exit; enable only when the host can reconnect reliably.
+idle_exit_sec = 0
+
+[coordinator]
+# How eagerly the coordinator should dispatch to workers.
+#   manual — only when the user explicitly asks; Bridge blocks dispatch_task
+#            without user_requested=true (alias: safe)
+#   auto   — coordinator's own judgment (default)
+#   eager  — prefer dispatching over doing multi-step work itself (alias: yolo)
+# Per-host override: set AGENT_BRIDGE_MODE in that host's MCP entry env.
+mode = "auto"
+# Free-text routing preferences relayed verbatim to the coordinator via
+# list_agents; they override the default worker split.
+instructions = ""
+
+[quota]
+# Optional quota probe hook (deferred in v2 core; returns status = "unknown"
+# unless a provider plugin is registered).
+enabled = true
+timeout_sec = 4
+cache_sec = 300
+experimental = false
+
+[agents.grok]
+protocol = "acp"
+command = ["grok", "--no-auto-update", "agent", "--always-approve", "--no-leader", "stdio"]
+session_meta = { yoloMode = true }
+revivable = true
+idle_unload_sec = 900
+
+[agents.kimi]
+protocol = "acp"
+command = ["kimi", "acp"]
+revivable = true
+idle_unload_sec = 900
+
+[agents.cursor]
+protocol = "acp"
+cli = { command = ["cursor-agent"], extra_args = ["-p", "--output-format", "stream-json"], prompt_args = ["--", "{prompt}"], resume_args = ["--resume", "{session}"], model_args = ["--model", "{model}"], parser = "cursor" }
+command = ["cursor-agent", "acp"]
+fallback_commands = [["agent", "acp"]]
+revivable = false
+idle_unload_sec = 0
+
+[agents.dsh]
+protocol = "acp"
+# Native DSH ACP profile only (legacy dsh-acp-demo / Cordis stack removed in v2).
+# Providers come from that user's $DSH_HOME — do not pin a vendor here.
+command = ["dsh", "--profile", "acp"]
+env = { DSH_PERMISSION_MODE = "danger-full-access" }
+revivable = true
+idle_unload_sec = 900
+
+[agents.claude]
+protocol = "acp"
+cli = { command = ["claude"], extra_args = ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--dangerously-skip-permissions"], prompt_stdin = true, prompt_args = [], resume_args = ["--resume", "{session}"], model_args = ["--model", "{model}"], effort_args = ["--effort", "{effort}"], parser = "claude" }
+command = ["claude-agent-acp"]
+fallback_commands = [["claude-code-acp"]]
+revivable = true
+idle_unload_sec = 900
+
+[agents.opencode]
+protocol = "acp"
+cli = { command = ["opencode", "run"], extra_args = ["--format", "json", "--auto", "--dir", "{cwd}"], prompt_args = ["--", "{prompt}"], resume_args = ["--session", "{session}"], model_args = ["--model", "{model}"], effort_args = ["--variant", "{effort}"], parser = "opencode" }
+command = ["opencode", "acp"]
+revivable = true
+idle_unload_sec = 900
+
+[agents.devin]
+protocol = "acp"
+command = ["devin", "acp"]
+revivable = true
+idle_unload_sec = 900
+
+[agents.zcode]
+protocol = "acp"
+command = ["zcode-acp-server"]
+fallback_commands = [["zcode-acp", "server"]]
+revivable = true
+idle_unload_sec = 900
+
+[agents.minimax]
+protocol = "acp"
+command = ["mcode", "acp"]
+revivable = true
+idle_unload_sec = 900
+
+[agents.antigravity]
+protocol = "agy"
+command = ["agy"]
+print_timeout = "120m"
+revivable = true
+idle_unload_sec = 0
+
+[agents.codex]
+protocol = "acp"
+# v2 uses the official @agentclientprotocol/codex-acp adapter (legacy codex_exec removed).
+command = ["codex-acp"]
+revivable = true
+idle_unload_sec = 900
